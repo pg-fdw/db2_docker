@@ -1,0 +1,68 @@
+# IBM Db2 LUW (Community Edition image from IBM's registry)
+#
+# All instance data (instance home, sqllib, database directories, logs,
+# db2 config) lives under /database inside the container, which is bound to
+# ${DB2_DATA_DIR} on the host. The container itself is disposable: pulling a
+# newer image and recreating the container re-attaches the existing instance,
+# and UPDATEAVAIL=YES makes IBM's entrypoint update the instance to the new
+# code level. Use ./update-db2.sh to do this (it also updates the databases).
+#
+# Settings come from .env (see .env for the documented variables).
+#
+# ONE CONTAINER = ONE DB2 INSTANCE. Don't run db2icrt inside this container:
+# only the instance named in .env is recreated and updated, so others break on
+# the next update. Don't add a second Db2 service to this file either: all
+# services here share one Podman pod, so both would claim port 50000.
+# For another instance, copy this folder and give the copy its own container
+# name, hostname, port and data folders.
+# See README.md, section "One container per instance".
+
+services:
+  db2:
+    image: ${DB2_IMAGE:-icr.io/db2_community/db2:latest}
+    container_name: ${DB2_CONTAINER_NAME:-db2}
+    hostname: ${DB2_HOSTNAME:-db2server}
+    # Db2 needs to adjust kernel IPC parameters and run its own init system.
+    privileged: true
+    # Always check the registry for a newer "latest" on `up`.
+    pull_policy: always
+    restart: unless-stopped
+    shm_size: ${DB2_SHM_SIZE:-2g}
+    ports:
+      - "${DB2_PORT:-50000}:50000"
+    environment:
+      LICENSE: accept
+      DB2INSTANCE: ${DB2_INSTANCE_NAME:-db2inst1}
+      DB2INST1_PASSWORD: ${DB2INST1_PASSWORD:?set DB2INST1_PASSWORD in .env}
+      # No databases on the first start: create them explicitly with
+      # ./start-db2.sh --sample or ./dbcfg.sh create (see README.md).
+      DBNAME: ""
+      BLU: ${BLU:-false}
+      ENABLE_ORACLE_COMPATIBILITY: ${ENABLE_ORACLE_COMPATIBILITY:-false}
+      # Update an existing instance found in /database to the image's level.
+      UPDATEAVAIL: "YES"
+      TO_CREATE_SAMPLEDB: "false"
+      REPODB: "false"
+      IS_OSXFS: "false"
+      # Keep the instance owner's home directory on the persistent volume.
+      PERSISTENT_HOME: "true"
+      HADR_ENABLED: "false"
+      # Application user, recreated on every start by custom/10-db2app-user.sh.
+      DB2APP_USER: ${DB2APP_USER:-db2app}
+      DB2APP_PASSWORD: ${DB2APP_PASSWORD:?set DB2APP_PASSWORD in .env}
+      # Full administration of every database, incl. all data (DATAACCESS) and
+      # granting rights (ACCESSCTRL) - meant for a development/test backend. A
+      # plain DBADM would NOT include them in Db2 12.1. Override in .env.
+      DB2APP_GRANTS: ${DB2APP_GRANTS:-DBADM WITH DATAACCESS WITH ACCESSCTRL}
+    volumes:
+      # :Z relabels for SELinux (enforcing on this host); harmless elsewhere.
+      - ${DB2_DATA_DIR:?set DB2_DATA_DIR in .env}:/database:Z
+      - ${DB2_BACKUP_DIR:?set DB2_BACKUP_DIR in .env}:/backup:Z
+      # Scripts IBM's setup runs after Db2 is up (application user).
+      - ./custom:/var/custom:Z
+    healthcheck:
+      test: ["CMD-SHELL", "su - ${DB2_INSTANCE_NAME:-db2inst1} -c 'db2gcf -s' >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 10m
